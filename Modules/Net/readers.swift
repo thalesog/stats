@@ -129,7 +129,7 @@ internal class UsageReader: Reader<Network_Usage>, CWEventDelegate, CLLocationMa
     private let readLock = NSLock()
     private var lastInterfaceID: String = ""
     private var lastReader: String?
-    private var previousCounters: Bandwidth?
+    private var previousCounters: (uptime: TimeInterval, bandwidth: Bandwidth)?
     
     private func isVirtualInterface(_ name: String) -> Bool {
         return self.virtualInterfacePrefixes.contains(where: { name.hasPrefix($0) })
@@ -315,6 +315,7 @@ internal class UsageReader: Reader<Network_Usage>, CWEventDelegate, CLLocationMa
             self.readInterfaceStatus()
             current = self.readProcessBandwidth()
         }
+        let uptime = ProcessInfo.processInfo.systemUptime
         
         // drop one-shot counter jumps (e.g. on reconnect) without relying on the reported link rate
         let interval = self.interval ?? 1
@@ -323,20 +324,24 @@ internal class UsageReader: Reader<Network_Usage>, CWEventDelegate, CLLocationMa
         let reachable = self.reachability.isReachable
         let usage = self.variablesQueue.sync {
             var delta = Bandwidth()
-            if !sourceChanged, let previous = self.previousCounters, let current {
-                delta.upload = max(0, current.upload - previous.upload)
-                delta.download = max(0, current.download - previous.download)
+            var rate = Bandwidth()
+            if !sourceChanged, let previous = self.previousCounters, let current, uptime > previous.uptime {
+                let elapsed = uptime - previous.uptime
+                delta.upload = max(0, current.upload - previous.bandwidth.upload)
+                delta.download = max(0, current.download - previous.bandwidth.download)
                 if delta.upload > maxDelta { delta.upload = 0 }
                 if delta.download > maxDelta { delta.download = 0 }
+                rate.upload = Int64(Double(delta.upload) / elapsed)
+                rate.download = Int64(Double(delta.download) / elapsed)
             }
-            self.previousCounters = current
+            self.previousCounters = current.map { (uptime, $0) }
             self._usage.total.upload += delta.upload
             self._usage.total.download += delta.download
             if adjustForVPN {
-                delta.upload /= 2
-                delta.download /= 2
+                rate.upload /= 2
+                rate.download /= 2
             }
-            self._usage.bandwidth = delta
+            self._usage.bandwidth = rate
             self._usage.status = reachable
             return self._usage
         }
